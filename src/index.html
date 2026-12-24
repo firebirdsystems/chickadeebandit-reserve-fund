@@ -119,7 +119,7 @@
     fmtDollars, toCents, centsInput,
     fundFromRow, manualTxFromRow, projectFromRow, importedTxFromRow,
     fundTotalsFromSums, transactionsForFund, fundBalance, adjustFundTotal as _adjustFundTotal, openingBalance as _openingBalance,
-    runningPoints, projectedPoints, monthLabel, axisDollars, chartLegend,
+    runningPoints, projectedPoints, monthLabel, sourceLabel, axisDollars, chartLegend,
     fundFormValid, txFormValid, projectFormValid, signedAmount,
     insertFund, updateFund, insertTx, insertProject,
     fundsListProjection, transactionRecordedPayload, projectPlannedPayload,
@@ -537,11 +537,8 @@
       running += t.amountCents;
       const cls    = t.amountCents >= 0 ? "amt-pos" : "amt-neg";
       const amtStr = (t.amountCents >= 0 ? "+" : "") + fmtDollars(t.amountCents);
-      const src    = t.source === "dues-contributions"
-        ? `<span class="badge badge-blue">Dues</span>`
-        : t.reversal
-          ? `<span class="badge badge-gray">Reversal</span>`
-          : `<span class="badge badge-gray">Manual</span>`;
+      const label  = sourceLabel(t);
+      const src    = `<span class="badge ${label === "Dues" ? "badge-blue" : "badge-gray"}">${label}</span>`;
       const del = amIBoard() && !t.source
         ? `<button class="btn btn-danger btn-sm delete-tx" data-tx-id="${esc(t.id)}" aria-label="Delete">${glyph("close", { accent: "currentColor" })}</button>` : "";
       return `<tr>

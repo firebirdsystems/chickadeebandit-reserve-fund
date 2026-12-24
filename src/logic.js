@@ -153,6 +153,12 @@ export function importedTxFromRow(r) {
   };
 }
 
+/** What the transactions list says a row came from. Money taken back out of a dues payment is not dues paid in. */
+export function sourceLabel(tx) {
+  if (tx.source === "dues-contributions") return tx.reversal ? "Dues reversal" : "Dues";
+  return tx.reversal ? "Reversal" : "Manual";
+}
+
 // ── Balances ─────────────────────────────────────────────────────────────────
 /** fund id → balance in cents, from the SQL sums of each ledger. */
 export function fundTotalsFromSums(...sums) {

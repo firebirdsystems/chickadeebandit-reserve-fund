@@ -3,11 +3,20 @@ import {
   fmtDollars, toCents, centsInput,
   fundFromRow, manualTxFromRow, projectFromRow, importedTxFromRow,
   fundTotalsFromSums, transactionsForFund, fundBalance, adjustFundTotal, openingBalance,
-  runningPoints, projectedPoints, monthLabel, axisDollars, chartLegend,
+  runningPoints, projectedPoints, monthLabel, sourceLabel, axisDollars, chartLegend,
   fundFormValid, txFormValid, projectFormValid, signedAmount,
   insertFund, updateFund, insertTx, insertProject,
   fundsListProjection, transactionRecordedPayload, projectPlannedPayload,
 } from "../src/logic.js";
+
+describe("where a transaction came from", () => {
+  it("tells dues paid in from dues taken back, and both from the board's own entries", () => {
+    expect(sourceLabel({ source: "dues-contributions", reversal: false })).toBe("Dues");
+    expect(sourceLabel({ source: "dues-contributions", reversal: true })).toBe("Dues reversal");
+    expect(sourceLabel({ source: "another-app", reversal: true })).toBe("Reversal");
+    expect(sourceLabel({ amountCents: 500 })).toBe("Manual");
+  });
+});
 
 describe("money", () => {
   it("groups thousands and puts a minus before the dollar sign", () => {
