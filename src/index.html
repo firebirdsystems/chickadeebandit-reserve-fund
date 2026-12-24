@@ -115,8 +115,14 @@
   import { hubAlert, esc, hubConfirm, hubToday as today, glyph } from "/hub-sdk.js";
   import {
     canManageReserve as _canManageReserve,
-    fundBalanceCents, fundedPct, sortTxByDate, projectFundingGapCents, failureLine,
-    outcomeUnknown, storedDiffers,
+    fundedPct, projectFundingGapCents, failureLine, outcomeUnknown, storedDiffers,
+    fmtDollars, toCents, centsInput,
+    fundFromRow, manualTxFromRow, projectFromRow, importedTxFromRow,
+    fundTotalsFromSums, transactionsForFund, fundBalance, adjustFundTotal as _adjustFundTotal, openingBalance as _openingBalance,
+    runningPoints, projectedPoints, axisDollars, chartLegend,
+    fundFormValid, txFormValid, projectFormValid, signedAmount,
+    insertFund, updateFund, insertTx, insertProject,
+    fundsListProjection, transactionRecordedPayload, projectPlannedPayload,
   } from "./logic.js";
 
   // Static markup cannot call the SDK, so these marks are drawn here.
@@ -242,17 +248,6 @@
     return crypto.randomUUID ? crypto.randomUUID()
       : Date.now().toString(36) + Math.random().toString(36).slice(2);
   }
-  function fmtDollars(cents) {
-    const v = Number(cents ?? 0) / 100;
-    const abs = Math.abs(v);
-    const s = abs.toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
-    return (v < 0 ? "−" : "") + "$" + s;
-  }
-  function toCents(value) {
-    const amount = Number(value);
-    return Number.isFinite(amount) ? Math.round(amount * 100) : NaN;
-  }
-  function centsInput(cents) { return (Number(cents ?? 0) / 100).toFixed(2); }
 
   // ── Modal ─────────────────────────────────────────────────────────────────
   let modalEl = null;
@@ -313,27 +308,12 @@
       }) : Promise.resolve({}),
     ]);
 
-    fundTotals = new Map();
-    for (const row of [...(manualSums.rows ?? []), ...(importedSums.rows ?? [])]) {
-      fundTotals.set(row.fund_id, (fundTotals.get(row.fund_id) ?? 0) + Number(row.total_cents || 0));
-    }
+    fundTotals = fundTotalsFromSums(manualSums.rows, importedSums.rows);
 
-    data.funds = (fundRows.rows ?? []).map(r => ({
-      id: r.id, name: r.name, description: r.description ?? "", goalCents: r.goal_cents ?? 0,
-      monthlyContributionRateCents: r.monthly_rate_cents ?? 0, archived: !!r.archived, createdAt: r.created_at,
-    }));
-    data.manualTx = (txRows.rows ?? []).map(r => ({
-      id: r.id, fundId: r.fund_id, amountCents: r.amount_cents, description: r.description ?? "", date: r.date, createdBy: r.created_by,
-    }));
-    data.projects = (projRows.rows ?? []).map(r => ({
-      id: r.id, fundId: r.fund_id, name: r.name, estimatedCostCents: r.estimated_cost_cents ?? 0, plannedYear: r.planned_year ?? 0,
-    }));
-    importedTx = (importedRows.rows ?? []).map(r => ({
-      id: r.id, fundId: r.fund_id, amountCents: r.amount_cents,
-      description: r.description ?? "", date: r.effective_date,
-      source: r.source_app_id, operation: r.operation,
-      reversal: r.operation === "reversal",
-    }));
+    data.funds = (fundRows.rows ?? []).map(fundFromRow);
+    data.manualTx = (txRows.rows ?? []).map(manualTxFromRow);
+    data.projects = (projRows.rows ?? []).map(projectFromRow);
+    importedTx = (importedRows.rows ?? []).map(importedTxFromRow);
     boardGroupId = setRows.rows?.[0]?.value ?? "";
     groups = groupsCtx["family.groups"] ?? [];
 
@@ -347,7 +327,7 @@
   // `app.reserve-fund.funds-list`. Called after any board mutation that changes funds.
   async function publishFundsList() {
     if (!STORE) return;
-    const fundsList = { items: data.funds.filter(f => !f.archived).map(f => ({ id: f.id, name: f.name })) };
+    const fundsList = fundsListProjection(data.funds);
     const response = await fetch(STORE, { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ key: "funds-list", value: JSON.stringify(fundsList) }) });
     if (!response.ok) {
@@ -358,34 +338,19 @@
 
   // ── Derived ───────────────────────────────────────────────────────────────
   function getFundBalance(fundId) {
-    // SQL total when we have one; the loaded rows are only a fallback for the
-    // demo mode, where there is no database to sum.
-    return fundTotals.has(fundId) ? fundTotals.get(fundId) : fundBalanceCents(getAllTxForFund(fundId));
+    return fundBalance(fundTotals, fundId, getAllTxForFund(fundId));
   }
 
-  /** Apply a just-written transaction to the SQL-derived total. Only called
-   *  when the write has already succeeded, so it mirrors the row the next full
-   *  load will sum. */
   function adjustFundTotal(fundId, deltaCents) {
-    if (!fundId || !fundTotals.has(fundId) && deltaCents === 0) return;
-    fundTotals.set(fundId, (fundTotals.get(fundId) ?? 0) + deltaCents);
+    _adjustFundTotal(fundTotals, fundId, deltaCents);
   }
 
-  /**
-   * Balance the fund carried BEFORE the oldest transaction we loaded — the
-   * authoritative total minus everything on screen. Zero for a short ledger;
-   * non-zero once the ledger outgrows its LIMIT, which is exactly when a running
-   * total started from 0 would be wrong.
-   */
   function openingBalance(fundId) {
-    return getFundBalance(fundId) - fundBalanceCents(getAllTxForFund(fundId));
+    return _openingBalance(fundTotals, fundId, getAllTxForFund(fundId));
   }
 
   function getAllTxForFund(fundId) {
-    return sortTxByDate([
-      ...data.manualTx.filter(t => t.fundId === fundId),
-      ...importedTx.filter(t => t.fundId === fundId),
-    ]);
+    return transactionsForFund({ manualTx: data.manualTx, importedTx }, fundId);
   }
 
   // ── Render ────────────────────────────────────────────────────────────────
@@ -500,25 +465,11 @@
     // Start the running series at what the fund held before the oldest loaded
     // transaction, so the line ends on the real balance rather than on the sum
     // of however many rows fit under the query's LIMIT.
-    let bal = openingBalance(fund.id);
-    const pts = allTx.map(t => ({ d: t.date, b: bal += t.amountCents }));
-    const currentBal = bal;
+    const pts = runningPoints(allTx, openingBalance(fund.id));
+    const currentBal = pts[pts.length - 1].b;
 
     const rate     = fund.monthlyContributionRateCents ?? 0;
-    const projPts  = [];
-    if (rate > 0) {
-      const last = new Date(pts[pts.length - 1].d);
-      let projBal = currentBal;
-      for (let m = 1; m <= 6; m++) {
-        const nd = new Date(last);
-        nd.setMonth(nd.getMonth() + m);
-        projBal += rate;
-        // Local parts: `nd` is built and advanced with local setters, so
-        // toISOString() would label the point a day early west of Greenwich.
-        const dk = `${nd.getFullYear()}-${String(nd.getMonth() + 1).padStart(2, "0")}-${String(nd.getDate()).padStart(2, "0")}`;
-        projPts.push({ d: dk, b: projBal });
-      }
-    }
+    const projPts  = projectedPoints(pts[pts.length - 1], rate);
 
     const allPts = [...pts, ...projPts];
     const W = 520, H = 170, pL = 56, pR = 30, pT = 12, pB = 28;
@@ -533,20 +484,13 @@
 
     const px     = d => (pL + (new Date(d).getTime() - minTs) / tRange * cW).toFixed(1);
     const py     = b => (pT + cH - (b - minB) / bRange * cH).toFixed(1);
-    const fmtLbl = cents => {
-      const dollars = cents / 100;
-      return dollars >= 100000 ? `$${(dollars / 1000).toFixed(0)}k`
-        : dollars >= 1000 ? `$${(dollars / 1000).toFixed(1)}k`
-        : `$${Math.round(dollars)}`;
-    };
-
     const svg = [`<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:${H}px;display:block">`];
 
     for (let i = 0; i <= 4; i++) {
       const gB = minB + (i / 4) * bRange;
       const gY = py(gB);
       svg.push(`<line x1="${pL}" y1="${gY}" x2="${W - pR}" y2="${gY}" stroke="var(--hub-border,#e5e7eb)" stroke-width="1"/>`);
-      svg.push(`<text x="${pL - 4}" y="${+gY + 4}" text-anchor="end" font-size="9" fill="var(--hub-text-muted,#9ca3af)">${fmtLbl(gB)}</text>`);
+      svg.push(`<text x="${pL - 4}" y="${+gY + 4}" text-anchor="end" font-size="9" fill="var(--hub-text-muted,#9ca3af)">${axisDollars(gB)}</text>`);
     }
 
     const goal = fund.goalCents ?? 0;
@@ -577,10 +521,7 @@
     svg.push("</svg>");
     wrap.innerHTML = svg.join("");
 
-    const legendParts = [`${fmtDollars(currentBal)} balance`];
-    if (goal) legendParts.push(`${fmtDollars(goal)} goal (${(currentBal / goal * 100).toFixed(0)}% funded)`);
-    if (rate && projPts.length) legendParts.push(`dashed = projected at +${fmtDollars(rate)}/mo`);
-    legend.textContent = legendParts.join(" · ");
+    legend.textContent = chartLegend(currentBal, goal, rate);
   }
 
   // ── Transactions tab ──────────────────────────────────────────────────────
@@ -684,26 +625,25 @@
     const goalCents = toCents(document.getElementById("nf-goal").value || "0");
     const rateCents = toCents(document.getElementById("nf-rate").value || "0");
     const desc = document.getElementById("nf-desc").value.trim();
-    if (!Number.isInteger(goalCents) || goalCents < 0 || !Number.isInteger(rateCents) || rateCents < 0) return;
+    if (!fundFormValid({ goalCents, rateCents })) return;
     if (saving) return;
     saving = true;
     let note = "";
     try {
       if (existingId) {
-        requireChanged(await db("UPDATE app_reserve_fund__funds SET name=?, description=?, goal_cents=?, monthly_rate_cents=? WHERE id=?",
-          [name, desc, goalCents, rateCents, existingId]), { action: "save the fund", thing: "fund" });
+        const { sql, params } = updateFund({ id: existingId, name, desc, goalCents, rateCents });
+        requireChanged(await db(sql, params), { action: "save the fund", thing: "fund" });
         const f = data.funds.find(f => f.id === existingId);
         if (f) Object.assign(f, { name, description: desc, goalCents, monthlyContributionRateCents: rateCents });
       } else {
         const id = formRowId();
-        // created_by is forced to the caller by the row policy; it must be a bound (?) param.
-        const stored = await insertPinned("app_reserve_fund__funds", id, "INSERT INTO app_reserve_fund__funds (id, name, description, goal_cents, monthly_rate_cents, archived, visibility, created_by, created_at) VALUES (?,?,?,?,?,0,'everyone',?,?)",
-          [id, name, desc, goalCents, rateCents, "", new Date().toISOString()]);
+        const { sql, params } = insertFund({ id, name, desc, goalCents, rateCents, now: new Date().toISOString() });
+        const stored = await insertPinned("app_reserve_fund__funds", id, sql, params);
         // Landed on an earlier try: the fund as stored, and edits since are said.
         if (stored && storedDiffers(stored, { name, description: desc, goal_cents: goalCents, monthly_rate_cents: rateCents })) note = SAVED_AS_FIRST;
         data.funds = data.funds.filter(f => f.id !== id);
         data.funds.push(stored
-          ? { id, name: stored.name, description: stored.description ?? "", goalCents: stored.goal_cents ?? 0, monthlyContributionRateCents: stored.monthly_rate_cents ?? 0, archived: !!stored.archived, createdAt: stored.created_at }
+          ? fundFromRow(stored)
           : { id, name, description: desc, goalCents, monthlyContributionRateCents: rateCents, archived: false, createdAt: today() });
         selectedFundId = id;
       }
@@ -773,17 +713,17 @@
     const amountCents = toCents(document.getElementById("tx-amount").value);
     const type   = document.getElementById("tx-type").value;
     const date   = document.getElementById("tx-date").value;
-    if (!desc || !Number.isInteger(amountCents) || amountCents <= 0 || !date) return;
+    if (!txFormValid({ desc, amountCents, date })) return;
     const id = formRowId();
-    const signedCents = type === "withdrawal" ? -amountCents : amountCents;
+    const signedCents = signedAmount(type, amountCents);
     const fundId = selectedFundId;
     if (saving) return;
     saving = true;
     let tx;
     let note = "";
     try {
-      const stored = await insertPinned("app_reserve_fund__manual_tx", id, "INSERT INTO app_reserve_fund__manual_tx (id, fund_id, amount_cents, description, date, visibility, created_by, created_at) VALUES (?,?,?,?,?,'everyone',?,?)",
-        [id, fundId, signedCents, desc, date, "", new Date().toISOString()]);
+      const { sql, params } = insertTx({ id, fundId, signedCents, desc, date, now: new Date().toISOString() });
+      const stored = await insertPinned("app_reserve_fund__manual_tx", id, sql, params);
       // Landed on an earlier try: the transaction as stored, and edits since are said.
       if (stored && storedDiffers(stored, { fund_id: fundId, amount_cents: signedCents, description: desc, date })) note = SAVED_AS_FIRST;
       tx = stored
@@ -801,12 +741,7 @@
     finally { saving = false; }
     if (note) hubAlert(note);
     // The row is stored: the form is already closed, the event follows.
-    await publishEvent("reserve_fund.transaction_recorded", id, {
-      fund_id: tx.fundId,
-      amount_cents: tx.amountCents,
-      description: tx.description,
-      date: tx.date,
-    });
+    await publishEvent("reserve_fund.transaction_recorded", id, transactionRecordedPayload(tx));
   };
 
   window.deleteTx = async function(txId) {
@@ -848,7 +783,7 @@
     const name = document.getElementById("proj-name").value.trim();
     const costCents = toCents(document.getElementById("proj-cost").value);
     const year = parseInt(document.getElementById("proj-year").value);
-    if (!name || !Number.isInteger(costCents) || costCents < 0 || !Number.isInteger(year)) return;
+    if (!projectFormValid({ name, costCents, year })) return;
     const id = formRowId();
     const fundId = selectedFundId;
     if (saving) return;
@@ -856,12 +791,12 @@
     let proj;
     let note = "";
     try {
-      const stored = await insertPinned("app_reserve_fund__projects", id, "INSERT INTO app_reserve_fund__projects (id, fund_id, name, estimated_cost_cents, planned_year, visibility, created_by, created_at) VALUES (?,?,?,?,?,'everyone',?,?)",
-        [id, fundId, name, costCents, year, "", new Date().toISOString()]);
+      const { sql, params } = insertProject({ id, fundId, name, costCents, year, now: new Date().toISOString() });
+      const stored = await insertPinned("app_reserve_fund__projects", id, sql, params);
       // Landed on an earlier try: the project as stored, and edits since are said.
       if (stored && storedDiffers(stored, { fund_id: fundId, name, estimated_cost_cents: costCents, planned_year: year })) note = SAVED_AS_FIRST;
       proj = stored
-        ? { id, fundId: stored.fund_id, name: stored.name, estimatedCostCents: stored.estimated_cost_cents ?? 0, plannedYear: stored.planned_year ?? 0 }
+        ? projectFromRow(stored)
         : { id, fundId, name, estimatedCostCents: costCents, plannedYear: year };
       data.projects = [...data.projects.filter(p => p.id !== id), proj];
       if (modalEl === dialog) closeModal();
@@ -870,12 +805,7 @@
     finally { saving = false; }
     if (note) hubAlert(note);
     // The row is stored: the form is already closed, the event follows.
-    await publishEvent("reserve_fund.project_planned", id, {
-      fund_id: proj.fundId,
-      name: proj.name,
-      estimated_cost_cents: proj.estimatedCostCents,
-      planned_year: proj.plannedYear,
-    });
+    await publishEvent("reserve_fund.project_planned", id, projectPlannedPayload(proj));
   };
 
   window.deleteProject = async function(projectId) {

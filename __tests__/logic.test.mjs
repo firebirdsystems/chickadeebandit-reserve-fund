@@ -66,6 +66,12 @@ describe("sortTxByDate", () => {
     expect(out.map(t => t.id)).toEqual(["a", "c", "b"]);
     expect(input.map(t => t.id)).toEqual(["b", "a", "c"]); // original untouched
   });
+  it("keeps transactions of one day in the order they came, whichever way the days run", () => {
+    const tx = (id, date) => ({ id, date });
+    const ids = (list) => sortTxByDate(list).map(t => t.id);
+    expect(ids([tx("a", "2025-01-01"), tx("b", "2025-01-01"), tx("c", "2025-01-02")])).toEqual(["a", "b", "c"]);
+    expect(ids([tx("c", "2025-01-02"), tx("a", "2025-01-01"), tx("d", "2025-01-02"), tx("b", "2025-01-01")])).toEqual(["a", "b", "c", "d"]);
+  });
   it("handles empty/missing input", () => {
     expect(sortTxByDate([])).toEqual([]);
     expect(sortTxByDate(undefined)).toEqual([]);
@@ -118,7 +124,7 @@ describe("failureLine", () => {
 
 describe("outcomeUnknown", () => {
   it("no answer, a 400 or a 5xx other than 507 may have been stored", () => {
-    for (const e of [new TypeError("Failed to fetch"), { status: 400 }, { status: 500 }, { status: 503 }]) {
+    for (const e of [undefined, new TypeError("Failed to fetch"), { status: 400 }, { status: 500 }, { status: 503 }]) {
       expect(outcomeUnknown(e)).toBe(true);
     }
   });
@@ -131,6 +137,11 @@ describe("storedDiffers", () => {
   const fields = { amount_cents: -2500, description: "Repair", date: "2026-03-01" };
   it("same values compared as text, extra stored columns ignored", () => {
     expect(storedDiffers({ id: "t1", amount_cents: "-2500", description: "Repair", date: "2026-03-01" }, fields)).toBe(false);
+  });
+  it("a missing value and an empty one are the same", () => {
+    expect(storedDiffers({ amount_cents: -2500, description: null, date: "2026-03-01" }, { ...fields, description: "" })).toBe(false);
+    expect(storedDiffers({ amount_cents: -2500, description: "", date: "2026-03-01" }, { ...fields, description: undefined })).toBe(false);
+    expect(storedDiffers(null, fields)).toBe(true);
   });
   it("an edited field differs", () => {
     expect(storedDiffers({ amount_cents: 2500, description: "Repair", date: "2026-03-01" }, fields)).toBe(true);

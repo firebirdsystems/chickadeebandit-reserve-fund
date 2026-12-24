@@ -110,3 +110,186 @@ export function outcomeUnknown(e) {
 export function storedDiffers(row, fields) {
   return Object.keys(fields).some((k) => String(row?.[k] ?? "") !== String(fields[k] ?? ""));
 }
+
+// ── Page logic ───────────────────────────────────────────────────────────────
+// What index.html adds up, reads and writes, with the page's state passed in.
+
+// ── Money ────────────────────────────────────────────────────────────────────
+export function fmtDollars(cents) {
+  const v = Number(cents ?? 0) / 100;
+  const abs = Math.abs(v);
+  const s = abs.toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  return (v < 0 ? "−" : "") + "$" + s;
+}
+export function toCents(value) {
+  const amount = Number(value);
+  return Number.isFinite(amount) ? Math.round(amount * 100) : NaN;
+}
+export function centsInput(cents) { return (Number(cents ?? 0) / 100).toFixed(2); }
+
+// ── Stored rows as the page holds them ───────────────────────────────────────
+export function fundFromRow(r) {
+  return {
+    id: r.id, name: r.name, description: r.description ?? "", goalCents: r.goal_cents ?? 0,
+    monthlyContributionRateCents: r.monthly_rate_cents ?? 0, archived: !!r.archived, createdAt: r.created_at,
+  };
+}
+export function manualTxFromRow(r) {
+  return {
+    id: r.id, fundId: r.fund_id, amountCents: r.amount_cents, description: r.description ?? "", date: r.date, createdBy: r.created_by,
+  };
+}
+export function projectFromRow(r) {
+  return {
+    id: r.id, fundId: r.fund_id, name: r.name, estimatedCostCents: r.estimated_cost_cents ?? 0, plannedYear: r.planned_year ?? 0,
+  };
+}
+export function importedTxFromRow(r) {
+  return {
+    id: r.id, fundId: r.fund_id, amountCents: r.amount_cents,
+    description: r.description ?? "", date: r.effective_date,
+    source: r.source_app_id, operation: r.operation,
+    reversal: r.operation === "reversal",
+  };
+}
+
+// ── Balances ─────────────────────────────────────────────────────────────────
+/** fund id → balance in cents, from the SQL sums of each ledger. */
+export function fundTotalsFromSums(...sums) {
+  const fundTotals = new Map();
+  for (const row of sums.flatMap(rows => rows ?? [])) {
+    fundTotals.set(row.fund_id, (fundTotals.get(row.fund_id) ?? 0) + Number(row.total_cents || 0));
+  }
+  return fundTotals;
+}
+
+/** A fund's loaded transactions from both ledgers, oldest first. */
+export function transactionsForFund({ manualTx, importedTx }, fundId) {
+  return sortTxByDate([
+    ...manualTx.filter(t => t.fundId === fundId),
+    ...importedTx.filter(t => t.fundId === fundId),
+  ]);
+}
+
+/**
+ * The SQL total when there is one; the loaded rows are only a fallback for the
+ * demo mode, where there is no database to sum.
+ */
+export function fundBalance(fundTotals, fundId, allTx) {
+  return fundTotals.has(fundId) ? fundTotals.get(fundId) : fundBalanceCents(allTx);
+}
+
+/**
+ * Apply a just-written transaction to the SQL-derived total. Only called when
+ * the write has already succeeded, so it mirrors the row the next full load
+ * will sum.
+ */
+export function adjustFundTotal(fundTotals, fundId, deltaCents) {
+  if (!fundId || !fundTotals.has(fundId) && deltaCents === 0) return;
+  fundTotals.set(fundId, (fundTotals.get(fundId) ?? 0) + deltaCents);
+}
+
+/**
+ * Balance the fund carried BEFORE the oldest transaction we loaded — the
+ * authoritative total minus everything on screen. Zero for a short ledger;
+ * non-zero once the ledger outgrows its LIMIT, which is exactly when a running
+ * total started from 0 would be wrong.
+ */
+export function openingBalance(fundTotals, fundId, allTx) {
+  return fundBalance(fundTotals, fundId, allTx) - fundBalanceCents(allTx);
+}
+
+/** The balance after each transaction, starting from `opening`: the chart's points. */
+export function runningPoints(allTx, opening) {
+  let bal = opening;
+  return allTx.map(t => ({ d: t.date, b: bal += t.amountCents }));
+}
+
+/** Six monthly points past the last one, each up by the fund's monthly contribution. */
+export function projectedPoints(lastPoint, rate) {
+  const projPts = [];
+  if (rate > 0) {
+    const last = new Date(lastPoint.d);
+    let projBal = lastPoint.b;
+    for (let m = 1; m <= 6; m++) {
+      const nd = new Date(last);
+      nd.setMonth(nd.getMonth() + m);
+      projBal += rate;
+      // Local parts: `nd` is built and advanced with local setters, so
+      // toISOString() would label the point a day early west of Greenwich.
+      const dk = `${nd.getFullYear()}-${String(nd.getMonth() + 1).padStart(2, "0")}-${String(nd.getDate()).padStart(2, "0")}`;
+      projPts.push({ d: dk, b: projBal });
+    }
+  }
+  return projPts;
+}
+
+/** A dollar amount short enough for the chart's axis. */
+export function axisDollars(cents) {
+  const dollars = cents / 100;
+  return dollars >= 100000 ? `$${(dollars / 1000).toFixed(0)}k`
+    : dollars >= 1000 ? `$${(dollars / 1000).toFixed(1)}k`
+    : `$${Math.round(dollars)}`;
+}
+
+/** The line under the chart: the balance, the goal and how the projection was made. */
+export function chartLegend(currentBal, goal, rate) {
+  const legendParts = [`${fmtDollars(currentBal)} balance`];
+  if (goal) legendParts.push(`${fmtDollars(goal)} goal (${(currentBal / goal * 100).toFixed(0)}% funded)`);
+  if (rate > 0) legendParts.push(`dashed = projected at +${fmtDollars(rate)}/mo`);
+  return legendParts.join(" · ");
+}
+
+// ── What the forms hold ──────────────────────────────────────────────────────
+export function fundFormValid({ goalCents, rateCents }) {
+  return !(!Number.isInteger(goalCents) || goalCents < 0 || !Number.isInteger(rateCents) || rateCents < 0);
+}
+export function txFormValid({ desc, amountCents, date }) {
+  return !(!desc || !Number.isInteger(amountCents) || amountCents <= 0 || !date);
+}
+export function projectFormValid({ name, costCents, year }) {
+  return !(!name || !Number.isInteger(costCents) || costCents < 0 || !Number.isInteger(year));
+}
+/** A withdrawal is stored as a negative amount; the form only ever takes a positive one. */
+export function signedAmount(type, amountCents) {
+  return type === "withdrawal" ? -amountCents : amountCents;
+}
+
+// ── What is written ──────────────────────────────────────────────────────────
+// created_by is forced to the caller by the row policy; it must be a bound (?) param.
+export function insertFund({ id, name, desc, goalCents, rateCents, now }) {
+  return {
+    sql: "INSERT INTO app_reserve_fund__funds (id, name, description, goal_cents, monthly_rate_cents, archived, visibility, created_by, created_at) VALUES (?,?,?,?,?,0,'everyone',?,?)",
+    params: [id, name, desc, goalCents, rateCents, "", now],
+  };
+}
+export function updateFund({ id, name, desc, goalCents, rateCents }) {
+  return {
+    sql: "UPDATE app_reserve_fund__funds SET name=?, description=?, goal_cents=?, monthly_rate_cents=? WHERE id=?",
+    params: [name, desc, goalCents, rateCents, id],
+  };
+}
+export function insertTx({ id, fundId, signedCents, desc, date, now }) {
+  return {
+    sql: "INSERT INTO app_reserve_fund__manual_tx (id, fund_id, amount_cents, description, date, visibility, created_by, created_at) VALUES (?,?,?,?,?,'everyone',?,?)",
+    params: [id, fundId, signedCents, desc, date, "", now],
+  };
+}
+export function insertProject({ id, fundId, name, costCents, year, now }) {
+  return {
+    sql: "INSERT INTO app_reserve_fund__projects (id, fund_id, name, estimated_cost_cents, planned_year, visibility, created_by, created_at) VALUES (?,?,?,?,?,'everyone',?,?)",
+    params: [id, fundId, name, costCents, year, "", now],
+  };
+}
+
+/** The active funds other apps read as `app.reserve-fund.funds-list`. */
+export function fundsListProjection(funds) {
+  return { items: funds.filter(f => !f.archived).map(f => ({ id: f.id, name: f.name })) };
+}
+
+export function transactionRecordedPayload(tx) {
+  return { fund_id: tx.fundId, amount_cents: tx.amountCents, description: tx.description, date: tx.date };
+}
+export function projectPlannedPayload(proj) {
+  return { fund_id: proj.fundId, name: proj.name, estimated_cost_cents: proj.estimatedCostCents, planned_year: proj.plannedYear };
+}
