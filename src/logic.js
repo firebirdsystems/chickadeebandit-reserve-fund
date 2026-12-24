@@ -205,20 +205,28 @@ export function runningPoints(allTx, opening) {
   return allTx.map(t => ({ d: t.date, b: bal += t.amountCents }));
 }
 
-/** Six monthly points past the last one, each up by the fund's monthly contribution. */
+/** "9/26" for a stored date, read as the calendar date it is and never through a time zone. */
+export function monthLabel(isoDate) {
+  const [y, m] = String(isoDate).split("-");
+  return `${Number(m)}/${y.slice(2)}`;
+}
+
+/**
+ * Six monthly points past the last one, each up by the fund's monthly
+ * contribution: on the same day of each month, or its last day when the month
+ * is shorter.
+ */
 export function projectedPoints(lastPoint, rate) {
   const projPts = [];
   if (rate > 0) {
-    const last = new Date(lastPoint.d);
+    const [y, mo, day] = lastPoint.d.slice(0, 10).split("-").map(Number);
     let projBal = lastPoint.b;
     for (let m = 1; m <= 6; m++) {
-      const nd = new Date(last);
-      nd.setMonth(nd.getMonth() + m);
       projBal += rate;
-      // Local parts: `nd` is built and advanced with local setters, so
-      // toISOString() would label the point a day early west of Greenwich.
-      const dk = `${nd.getFullYear()}-${String(nd.getMonth() + 1).padStart(2, "0")}-${String(nd.getDate()).padStart(2, "0")}`;
-      projPts.push({ d: dk, b: projBal });
+      // Day 0 of the month after is this month's last day. UTC throughout.
+      const lastDay = new Date(Date.UTC(y, mo + m, 0)).getUTCDate();
+      const d = new Date(Date.UTC(y, mo - 1 + m, Math.min(day, lastDay))).toISOString().slice(0, 10);
+      projPts.push({ d, b: projBal });
     }
   }
   return projPts;

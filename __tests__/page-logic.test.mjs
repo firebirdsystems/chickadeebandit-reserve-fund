@@ -3,7 +3,7 @@ import {
   fmtDollars, toCents, centsInput,
   fundFromRow, manualTxFromRow, projectFromRow, importedTxFromRow,
   fundTotalsFromSums, transactionsForFund, fundBalance, adjustFundTotal, openingBalance,
-  runningPoints, projectedPoints, axisDollars, chartLegend,
+  runningPoints, projectedPoints, monthLabel, axisDollars, chartLegend,
   fundFormValid, txFormValid, projectFormValid, signedAmount,
   insertFund, updateFund, insertTx, insertProject,
   fundsListProjection, transactionRecordedPayload, projectPlannedPayload,
@@ -133,7 +133,24 @@ describe("projection", () => {
     expect(projectedPoints({ d: "2026-09-15", b: 100000 }, 0)).toEqual([]);
   });
 
-  it.todo("puts each projected point on the same day of the month as the last transaction, in any time zone");
+  it("puts each projected point on the last transaction's day of the month, or the month's last day", () => {
+    const days = d => projectedPoints({ d, b: 0 }, 1).map(p => p.d);
+    expect(days("2026-01-31")).toEqual(["2026-02-28", "2026-03-31", "2026-04-30", "2026-05-31", "2026-06-30", "2026-07-31"]);
+    expect(days("2027-10-01")).toEqual(["2027-11-01", "2027-12-01", "2028-01-01", "2028-02-01", "2028-03-01", "2028-04-01"]);
+    expect(days("2027-12-30")[1]).toBe("2028-02-29");
+    expect(days("2026-09-15T23:30:00Z")[0]).toBe("2026-10-15");
+  });
+
+  it("labels a date with its own month, whatever the time zone", () => {
+    const zone = process.env.TZ;
+    try {
+      for (const tz of ["America/Los_Angeles", "UTC", "Pacific/Auckland"]) {
+        process.env.TZ = tz;
+        expect([monthLabel("2026-01-01"), monthLabel("2026-12-31")], tz).toEqual(["1/26", "12/26"]);
+        expect(projectedPoints({ d: "2026-01-31", b: 0 }, 1)[0].d, tz).toBe("2026-02-28");
+      }
+    } finally { if (zone === undefined) delete process.env.TZ; else process.env.TZ = zone; }
+  });
 
   it("shortens axis amounts to thousands", () => {
     expect(axisDollars(99949)).toBe("$999");

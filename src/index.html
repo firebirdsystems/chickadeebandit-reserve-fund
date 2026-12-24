@@ -119,7 +119,7 @@
     fmtDollars, toCents, centsInput,
     fundFromRow, manualTxFromRow, projectFromRow, importedTxFromRow,
     fundTotalsFromSums, transactionsForFund, fundBalance, adjustFundTotal as _adjustFundTotal, openingBalance as _openingBalance,
-    runningPoints, projectedPoints, axisDollars, chartLegend,
+    runningPoints, projectedPoints, monthLabel, axisDollars, chartLegend,
     fundFormValid, txFormValid, projectFormValid, signedAmount,
     insertFund, updateFund, insertTx, insertProject,
     fundsListProjection, transactionRecordedPayload, projectPlannedPayload,
@@ -514,8 +514,7 @@
     if (pts.length > 2) xLabels.push(pts[Math.floor(pts.length / 2)]);
     xLabels.push(pts[pts.length - 1]);
     for (const p of xLabels) {
-      const d = new Date(p.d);
-      svg.push(`<text x="${px(p.d)}" y="${H - 6}" text-anchor="middle" font-size="9" fill="var(--hub-text-muted,#9ca3af)">${d.getMonth() + 1}/${String(d.getFullYear()).slice(2)}</text>`);
+      svg.push(`<text x="${px(p.d)}" y="${H - 6}" text-anchor="middle" font-size="9" fill="var(--hub-text-muted,#9ca3af)">${monthLabel(p.d)}</text>`);
     }
 
     svg.push("</svg>");
